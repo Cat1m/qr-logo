@@ -2,7 +2,7 @@
 
 use eframe::egui;
 use image::DynamicImage;
-use qr_logo::{build_qr, export_sizes, Options};
+use qr_logo::{build_qr, export, Format, Options};
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -28,6 +28,8 @@ struct App {
     error: Option<String>,
     status: Option<String>,
     dirty: bool,
+    /// Which of PNG / JPG / SVG to write on save.
+    formats: [bool; 3],
 }
 
 impl Default for App {
@@ -42,6 +44,7 @@ impl Default for App {
             error: None,
             status: None,
             dirty: false,
+            formats: [true, false, false],
         }
     }
 }
@@ -88,11 +91,19 @@ impl App {
     }
 
     fn save(&mut self) {
-        let Some(img) = &self.qr else { return };
+        if self.qr.is_none() {
+            return;
+        }
         let Some(dir) = rfd::FileDialog::new().set_title("Chọn thư mục lưu").pick_folder() else {
             return;
         };
-        match export_sizes(img, &dir) {
+        let selected: Vec<Format> = [Format::Png, Format::Jpg, Format::Svg]
+            .into_iter()
+            .zip(self.formats)
+            .filter_map(|(f, on)| on.then_some(f))
+            .collect();
+        let opts = Options { logo_ratio: self.ratio, ..Options::default() };
+        match export(&self.text, self.logo.as_ref(), &opts, &selected, &dir) {
             Ok(paths) => self.status = Some(format!("Đã lưu {} file vào {}", paths.len(), dir.display())),
             Err(e) => self.error = Some(e.to_string()),
         }
@@ -148,7 +159,7 @@ impl eframe::App for App {
             }
 
             if let Some(tex) = &self.texture {
-                let side = ui.available_width().min(ui.available_height() - 60.0).max(120.0);
+                let side = ui.available_width().min(ui.available_height() - 100.0).max(120.0);
                 ui.vertical_centered(|ui| {
                     ui.add(egui::Image::new(tex).fit_to_exact_size(egui::vec2(side, side)));
                 });
@@ -156,7 +167,14 @@ impl eframe::App for App {
 
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.add_enabled(self.qr.is_some(), egui::Button::new("Lưu PNG…")).clicked() {
+                ui.label("Định dạng:");
+                for (on, name) in self.formats.iter_mut().zip(["PNG", "JPG", "SVG"]) {
+                    ui.checkbox(on, name);
+                }
+            });
+            ui.horizontal(|ui| {
+                let can_save = self.qr.is_some() && self.formats.contains(&true);
+                if ui.add_enabled(can_save, egui::Button::new("Lưu…")).clicked() {
                     self.save();
                 }
                 if let Some(s) = &self.status {

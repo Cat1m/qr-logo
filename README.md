@@ -16,8 +16,9 @@ Vào trang [Releases](../../releases/latest), tải `qr-logo.exe` rồi double-c
 
 1. Dán link hoặc nội dung vào ô trên cùng, QR hiện ngay ở bên dưới.
 2. (Tuỳ chọn) bấm **Chọn logo…** (png/jpg), kéo thanh **cỡ logo** nếu cần.
-3. Bấm **Lưu PNG…**, chọn thư mục. Ra 4 file: `qr_original_size.png`, `qr_400x400.png`,
-   `qr_800x800.png`, `qr_1200x1200.png`.
+3. Tick định dạng muốn xuất (**PNG**, **JPG**, **SVG**, chọn nhiều được), bấm **Lưu…** rồi chọn thư mục.
+   - PNG / JPG: 4 file `qr_original_size`, `qr_400x400`, `qr_800x800`, `qr_1200x1200`.
+   - SVG: 1 file `qr.svg`, phóng to không vỡ (các ô là vector; logo là ảnh nhúng nên vẫn là bitmap).
 
 Mức sửa lỗi cao nhất (H) nên logo che giữa vẫn quét được. Logo tối đa 25% cạnh ảnh; to hơn sẽ khó quét.
 Hãy dùng điện thoại quét thử trước khi in.

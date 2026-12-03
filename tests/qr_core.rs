@@ -1,5 +1,5 @@
 use image::{DynamicImage, Rgba, RgbaImage, RgbImage};
-use qr_logo::{build_qr, export_sizes, rounded_mask, Options, QrError};
+use qr_logo::{build_qr, build_svg, export, export_sizes, rounded_mask, Format, Options, QrError};
 
 const URL: &str = "https://example.com/forms/d/e/abc123/viewform?usp=header";
 
@@ -87,5 +87,99 @@ fn export_sizes_have_exact_dimensions() {
     assert_eq!(dims.len(), 4);
     assert_eq!(dims[0], (img.width(), img.height()));
     assert_eq!(&dims[1..], &[(400, 400), (800, 800), (1200, 1200)]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Rebuilds the dark-module set from the `M x yh1v1h-1z` segments of an SVG path.
+fn svg_dark_modules(svg: &str) -> std::collections::BTreeSet<(u32, u32)> {
+    let mut set = std::collections::BTreeSet::new();
+    for seg in svg.split('M').skip(1) {
+        let Some(end) = seg.find("h1v1h-1z") else { continue };
+        let mut nums = seg[..end].split_whitespace().map(|n| n.parse::<u32>().unwrap());
+        set.insert((nums.next().unwrap(), nums.next().unwrap()));
+    }
+    set
+}
+
+fn temp_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("qr_logo_{tag}_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn svg_is_wellformed_with_viewbox() {
+    let svg = build_svg(URL, None, &Options::default()).unwrap();
+    assert!(svg.starts_with("<svg"), "phải bắt đầu bằng <svg");
+    assert!(svg.trim_end().ends_with("</svg>"));
+    assert!(svg.contains("viewBox=\"0 0 "));
+}
+
+#[test]
+fn svg_dark_modules_match_qr_matrix() {
+    let svg = build_svg(URL, None, &Options::default()).unwrap();
+    let border = Options::default().border;
+
+    let code = qrcode::QrCode::with_error_correction_level(URL.as_bytes(), qrcode::EcLevel::H).unwrap();
+    let w = code.width() as u32;
+    let expected: std::collections::BTreeSet<(u32, u32)> = code
+        .to_colors()
+        .into_iter()
+        .enumerate()
+        .filter(|(_, c)| *c == qrcode::Color::Dark)
+        .map(|(i, _)| (i as u32 % w + border, i as u32 / w + border))
+        .collect();
+
+    assert_eq!(svg_dark_modules(&svg), expected);
+}
+
+#[test]
+fn svg_without_logo_has_no_image_tag() {
+    let svg = build_svg(URL, None, &Options::default()).unwrap();
+    assert!(!svg.contains("<image"));
+}
+
+#[test]
+fn svg_with_logo_embeds_png_data_uri() {
+    let logo = solid_logo([0, 150, 100, 255]);
+    let svg = build_svg(URL, Some(&logo), &Options::default()).unwrap();
+    assert!(svg.contains("<image"));
+    assert!(svg.contains("data:image/png;base64,"));
+}
+
+#[test]
+fn svg_empty_input_returns_error() {
+    assert!(matches!(build_svg(" ", None, &Options::default()), Err(QrError::Empty)));
+}
+
+#[test]
+fn export_writes_only_selected_formats() {
+    let dir = temp_dir("sel");
+    let paths = export(URL, None, &Options::default(), &[Format::Png, Format::Svg], &dir).unwrap();
+    let exts: Vec<_> = paths.iter().map(|p| p.extension().unwrap().to_str().unwrap().to_string()).collect();
+    assert_eq!(exts.iter().filter(|e| *e == "png").count(), 4);
+    assert_eq!(exts.iter().filter(|e| *e == "svg").count(), 1);
+    assert_eq!(exts.iter().filter(|e| *e == "jpg").count(), 0);
+    assert!(paths.iter().all(|p| p.exists()));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn export_jpg_has_exact_dimensions_and_decodes() {
+    let dir = temp_dir("jpg");
+    let paths = export(URL, None, &Options::default(), &[Format::Jpg], &dir).unwrap();
+    assert_eq!(paths.len(), 4);
+    let dims: Vec<_> = paths.iter().map(|p| image::image_dimensions(p).unwrap()).collect();
+    assert_eq!(&dims[1..], &[(400, 400), (800, 800), (1200, 1200)]);
+    let big = image::open(paths.last().unwrap()).unwrap().to_rgb8();
+    assert_eq!(decode(&big), URL, "JPG nén vẫn phải quét được");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn export_without_formats_returns_error() {
+    let dir = temp_dir("none");
+    let r = export(URL, None, &Options::default(), &[], &dir);
+    assert!(matches!(r, Err(QrError::NoFormat)));
     std::fs::remove_dir_all(&dir).ok();
 }
