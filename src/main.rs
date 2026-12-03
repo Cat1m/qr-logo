@@ -2,7 +2,7 @@
 
 use eframe::egui;
 use image::DynamicImage;
-use qr_logo::{build_qr, export, Format, Options};
+use qr_logo::{build_qr, export, export_print, Format, Options};
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -33,6 +33,11 @@ struct App {
     /// Fill the logo tile with `logo_bg` (for transparent logos) instead of white.
     use_logo_bg: bool,
     logo_bg: [u8; 3],
+    /// See-through background for PNG/SVG; the preview still shows it on white.
+    transparent: bool,
+    /// Physical width (cm) and resolution of the print PNG.
+    print_cm: f32,
+    print_dpi: u32,
 }
 
 impl Default for App {
@@ -50,6 +55,9 @@ impl Default for App {
             formats: [true, false, false],
             use_logo_bg: false,
             logo_bg: [30, 58, 120],
+            transparent: false,
+            print_cm: 30.0,
+            print_dpi: 300,
         }
     }
 }
@@ -59,6 +67,7 @@ impl App {
         Options {
             logo_ratio: self.ratio,
             logo_bg: self.use_logo_bg.then_some(self.logo_bg),
+            transparent: self.transparent,
             ..Options::default()
         }
     }
@@ -118,6 +127,25 @@ impl App {
         let opts = self.options();
         match export(&self.text, self.logo.as_ref(), &opts, &selected, &dir) {
             Ok(paths) => self.status = Some(format!("Đã lưu {} file vào {}", paths.len(), dir.display())),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    /// Writes one PNG drawn directly at the chosen print size and DPI.
+    fn save_print(&mut self) {
+        if self.qr.is_none() {
+            return;
+        }
+        let Some(dir) = rfd::FileDialog::new().set_title("Chọn thư mục lưu file in").pick_folder() else {
+            return;
+        };
+        let opts = self.options();
+        match export_print(&self.text, self.logo.as_ref(), &opts, self.print_cm, self.print_dpi, &dir) {
+            Ok(path) => {
+                let px = image::image_dimensions(&path).map(|d| d.0).unwrap_or(0);
+                let cm = px as f32 / self.print_dpi as f32 * 2.54;
+                self.status = Some(format!("Đã lưu {} ({px}px ≈ {cm:.1} cm)", path.display()));
+            }
             Err(e) => self.error = Some(e.to_string()),
         }
     }
@@ -194,6 +222,8 @@ impl eframe::App for App {
                     ui.checkbox(on, name);
                 }
             });
+            ui.checkbox(&mut self.transparent, "Nền trong suốt (PNG, SVG; JPG luôn nền trắng)")
+                .on_hover_text("Chỉ đặt lên nền sáng, trơn. Nền tối hoặc nhiều hoạ tiết sẽ làm QR không quét được.");
             ui.horizontal(|ui| {
                 let can_save = self.qr.is_some() && self.formats.contains(&true);
                 if ui.add_enabled(can_save, egui::Button::new("Lưu…")).clicked() {
@@ -201,6 +231,14 @@ impl eframe::App for App {
                 }
                 if let Some(s) = &self.status {
                     ui.label(s);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Xuất để in:");
+                ui.add(egui::DragValue::new(&mut self.print_cm).range(1.0..=200.0).speed(0.5).suffix(" cm"));
+                ui.add(egui::DragValue::new(&mut self.print_dpi).range(72..=1200).suffix(" dpi"));
+                if ui.add_enabled(self.qr.is_some(), egui::Button::new("Xuất PNG để in…")).clicked() {
+                    self.save_print();
                 }
             });
         });

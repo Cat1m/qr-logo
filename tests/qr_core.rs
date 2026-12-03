@@ -1,5 +1,7 @@
 use image::{DynamicImage, Rgba, RgbaImage, RgbImage};
-use qr_logo::{build_qr, build_svg, export, export_sizes, rounded_mask, Format, Options, QrError};
+use qr_logo::{
+    build_qr, build_qr_rgba, build_svg, export, export_print, export_sizes, rounded_mask, Format, Options, QrError,
+};
 
 const URL: &str = "https://example.com/forms/d/e/abc123/viewform?usp=header";
 
@@ -294,5 +296,150 @@ fn export_without_formats_returns_error() {
     let dir = temp_dir("none");
     let r = export(URL, None, &Options::default(), &[], &dir);
     assert!(matches!(r, Err(QrError::NoFormat)));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+fn transparent() -> Options {
+    Options { transparent: true, ..Options::default() }
+}
+
+/// Trộn ảnh RGBA lên nền trắng, như khi in lên giấy trắng.
+fn flatten_on_white(img: &RgbaImage) -> RgbImage {
+    RgbImage::from_fn(img.width(), img.height(), |x, y| {
+        let p = img.get_pixel(x, y).0;
+        let a = p[3] as f32 / 255.0;
+        image::Rgb([0, 1, 2].map(|i| (p[i] as f32 * a + 255.0 * (1.0 - a)).round() as u8))
+    })
+}
+
+/// Giải mã PNG logo nhúng trong SVG.
+fn embedded_logo(svg: &str) -> RgbaImage {
+    use base64::Engine as _;
+    let b64 = svg.split("base64,").nth(1).unwrap().split('"').next().unwrap();
+    let png = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+    image::load_from_memory(&png).unwrap().to_rgba8()
+}
+
+/// Nền trong suốt: viền ngoài trong suốt, module đen vẫn đục; trộn lên giấy trắng vẫn quét được.
+#[test]
+fn transparent_render_clears_background_keeps_dark_modules() {
+    let img = build_qr_rgba(URL, None, &transparent()).unwrap();
+    assert_eq!(img.get_pixel(0, 0).0[3], 0, "viền ngoài phải trong suốt");
+    // Góc trên-trái finder pattern luôn là module đen, ngay sau quiet zone.
+    let b = Options::default().border * Options::default().module_px;
+    assert_eq!(img.get_pixel(b + 1, b + 1).0, [0, 0, 0, 255], "module đen phải đục");
+    assert_eq!(decode(&flatten_on_white(&img)), URL);
+}
+
+/// Không bật trong suốt: ảnh RGBA đục hoàn toàn và trùng khớp với build_qr.
+#[test]
+fn opaque_render_matches_build_qr() {
+    let logo = solid_logo([0, 150, 100, 255]);
+    let rgba = build_qr_rgba(URL, Some(&logo), &Options::default()).unwrap();
+    assert!(rgba.pixels().all(|p| p.0[3] == 255), "mặc định phải đục hoàn toàn");
+    assert_eq!(flatten_on_white(&rgba), build_qr(URL, Some(&logo), &Options::default()).unwrap());
+}
+
+/// Trong suốt nhưng ô logo vẫn đục (giữ nền màu), còn viền 1 module quanh ô thì trong suốt.
+#[test]
+fn transparent_keeps_logo_tile_opaque() {
+    let opts = Options { transparent: true, logo_bg: Some(NAVY), ..Options::default() };
+    let img = build_qr_rgba(URL, Some(&solid_logo([0, 0, 0, 0])), &opts).unwrap();
+    let c = img.width() / 2;
+    assert_eq!(img.get_pixel(c, c).0, [NAVY[0], NAVY[1], NAVY[2], 255], "ô logo phải đục, đúng màu nền");
+    // Đi từ tâm sang trái tới mép ô logo; ngay ngoài mép là viền quanh ô.
+    let mut x = c;
+    while img.get_pixel(x, c).0[3] == 255 {
+        x -= 1;
+    }
+    assert_eq!(img.get_pixel(x - 2, c).0[3], 0, "viền quanh ô logo phải trong suốt");
+}
+
+/// PNG trong suốt giữ alpha ở mọi kích thước; JPG không có alpha nên vẫn nền trắng.
+#[test]
+fn export_transparent_png_keeps_alpha_jpg_stays_white() {
+    let dir = temp_dir("transp");
+    let paths = export(URL, None, &transparent(), &[Format::Png, Format::Jpg], &dir).unwrap();
+    for p in &paths {
+        let c = image::open(p).unwrap().to_rgba8().get_pixel(0, 0).0;
+        if p.extension().unwrap() == "png" {
+            assert_eq!(c[3], 0, "{p:?}: góc phải trong suốt");
+        } else {
+            assert!(c[..3].iter().all(|&v| v > 240) && c[3] == 255, "{p:?}: góc phải trắng, nhận {c:?}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Thu nhỏ ảnh trong suốt phải dùng premultiplied alpha: màu ẩn của pixel trong suốt không được
+/// lem vào mép module đen (thành quầng xám) hay mép ô logo trắng. Mọi pixel đủ đục phải đen hoặc trắng.
+#[test]
+fn downscaled_transparent_png_has_no_grey_halo() {
+    let dir = temp_dir("halo");
+    let logo = solid_logo([255, 255, 255, 255]);
+    let paths = export(URL, Some(&logo), &transparent(), &[Format::Png], &dir).unwrap();
+    let small = image::open(&paths[1]).unwrap().to_rgba8(); // bản 400×400
+    for (x, y, p) in small.enumerate_pixels() {
+        if p[3] >= 32 {
+            let v = p[0];
+            assert!(v <= 40 || v >= 215, "quầng xám tại ({x},{y}): {:?}", p.0);
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn svg_transparent_has_no_white_background() {
+    let svg = build_svg(URL, Some(&solid_logo([0, 150, 100, 255])), &transparent()).unwrap();
+    assert!(!svg.contains("#fff"), "SVG trong suốt không được có hình nền trắng");
+    assert!(svg.contains("<image"), "logo vẫn phải có");
+}
+
+/// Logo trong SVG dùng độ phân giải gốc, kẹp trong [400, 2000] px, để in khổ lớn không bị rỗ.
+#[test]
+fn svg_logo_resolution_follows_source_within_limits() {
+    for ((w, h), expected) in [((1600, 1600), 1600), ((3000, 100), 2000), ((100, 100), 400)] {
+        let logo = DynamicImage::ImageRgba8(RgbaImage::from_pixel(w, h, Rgba([0, 150, 100, 255])));
+        let svg = build_svg(URL, Some(&logo), &Options::default()).unwrap();
+        assert_eq!(embedded_logo(&svg).width(), expected, "logo {w}x{h}");
+    }
+}
+
+/// Xuất in 30cm @300dpi: vẽ thẳng với số pixel/module nguyên, cạnh ≥ 3543px, ghi pHYs 11811 px/m.
+#[test]
+fn print_export_renders_whole_modules_at_requested_dpi() {
+    let dir = temp_dir("print");
+    let logo = solid_logo([0, 150, 100, 255]);
+    let path = export_print(URL, Some(&logo), &Options::default(), 30.0, 300, &dir).unwrap();
+    let img = image::open(&path).unwrap().to_rgb8();
+
+    let code = qrcode::QrCode::with_error_correction_level(URL.as_bytes(), qrcode::EcLevel::H).unwrap();
+    let n = code.width() as u32 + 2 * Options::default().border;
+    let target = (30.0f32 / 2.54 * 300.0).round() as u32;
+    assert_eq!(img.width() % n, 0, "mỗi module phải là số pixel nguyên");
+    assert!(img.width() >= target && img.width() < target + n, "cạnh {} px, cần ≥ {target}", img.width());
+
+    let bytes = std::fs::read(&path).unwrap();
+    let i = bytes.windows(4).position(|w| w == b"pHYs").expect("phải có chunk pHYs");
+    assert_eq!(u32::from_be_bytes(bytes[i + 4..i + 8].try_into().unwrap()), 11811, "300 dpi = 11811 px/m");
+    assert_eq!(bytes[i + 12], 1, "đơn vị pHYs phải là mét");
+    assert_eq!(decode(&img), URL);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn print_export_respects_transparent() {
+    let dir = temp_dir("print_t");
+    let path = export_print(URL, None, &transparent(), 5.0, 150, &dir).unwrap();
+    assert_eq!(image::open(&path).unwrap().to_rgba8().get_pixel(0, 0).0[3], 0);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 2m @300dpi ≈ 23622px, quá nặng cho file ảnh: phải báo lỗi để người dùng chuyển sang SVG.
+#[test]
+fn print_export_rejects_huge_sizes() {
+    let dir = temp_dir("huge");
+    let r = export_print(URL, None, &Options::default(), 200.0, 300, &dir);
+    assert!(matches!(r, Err(QrError::TooLarge)));
     std::fs::remove_dir_all(&dir).ok();
 }
