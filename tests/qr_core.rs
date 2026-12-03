@@ -62,6 +62,58 @@ fn rounded_mask_makes_corners_transparent() {
     assert_eq!(m.get_pixel(50, 0).0[0], 255, "giữa cạnh trên phải đặc");
 }
 
+fn is_black(p: &image::Rgb<u8>) -> bool {
+    p.0 == [0, 0, 0]
+}
+
+/// Mép vùng logo phải nằm trên ranh giới module: không ô module nào vừa có pixel đen vừa có pixel khác.
+#[test]
+fn logo_box_never_cuts_a_module_in_half() {
+    let opts = Options::default();
+    let logo = solid_logo([0, 150, 100, 255]);
+    let img = build_qr(URL, Some(&logo), &opts).unwrap();
+    let m = opts.module_px;
+    for cy in 0..img.height() / m {
+        for cx in 0..img.width() / m {
+            let blacks = (0..m * m)
+                .filter(|i| is_black(img.get_pixel(cx * m + i % m, cy * m + i / m)))
+                .count() as u32;
+            assert!(
+                blacks == 0 || blacks == m * m,
+                "module ({cx},{cy}) bị cắt dở: {blacks}/{} pixel đen",
+                m * m
+            );
+        }
+    }
+}
+
+/// Quanh logo phải có viền trắng dày ít nhất 1 module, như QR cũ.
+#[test]
+fn logo_has_one_module_white_margin() {
+    let opts = Options::default();
+    let logo = solid_logo([0, 150, 100, 255]);
+    let img = build_qr(URL, Some(&logo), &opts).unwrap();
+
+    // Bounding box của pixel mang màu logo (xanh rõ).
+    let colored = |p: &image::Rgb<u8>| p.0[1] as i32 > p.0[0] as i32 + 50;
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+    for (x, y, p) in img.enumerate_pixels() {
+        if colored(p) {
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+    }
+    let m = opts.module_px;
+    for y in y0 - m..=y1 + m {
+        for x in x0 - m..=x1 + m {
+            let inside = (x0..=x1).contains(&x) && (y0..=y1).contains(&y);
+            if !inside {
+                let p = img.get_pixel(x, y).0;
+                assert!(p.iter().all(|&v| v > 240), "viền quanh logo tại ({x},{y}) không trắng: {p:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn empty_input_returns_error() {
     assert!(matches!(build_qr("", None, &Options::default()), Err(QrError::Empty)));
@@ -145,6 +197,19 @@ fn svg_with_logo_embeds_png_data_uri() {
     let svg = build_svg(URL, Some(&logo), &Options::default()).unwrap();
     assert!(svg.contains("<image"));
     assert!(svg.contains("data:image/png;base64,"));
+}
+
+/// Trong SVG (đơn vị = module), ô trắng sau logo phải có toạ độ và cạnh là số nguyên.
+#[test]
+fn svg_logo_box_is_aligned_to_module_grid() {
+    let logo = solid_logo([0, 150, 100, 255]);
+    let svg = build_svg(URL, Some(&logo), &Options::default()).unwrap();
+    let rect = svg.split("<rect").nth(2).expect("phải có rect nền trắng cho logo");
+    for attr in ["x", "y", "width", "height"] {
+        let start = rect.find(&format!(" {attr}=\"")).unwrap() + attr.len() + 3;
+        let v: f64 = rect[start..].split('"').next().unwrap().parse().unwrap();
+        assert_eq!(v, v.round(), "{attr}={v} phải là số module nguyên");
+    }
 }
 
 #[test]

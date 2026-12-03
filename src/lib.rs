@@ -73,9 +73,8 @@ pub fn build_svg(data: &str, logo: Option<&DynamicImage>, opts: &Options) -> Res
     );
 
     if let Some(logo) = logo {
-        let (side, pad) = logo_geometry(n as f32, opts.logo_ratio);
-        let box_side = side + 2.0 * pad;
-        let box_pos = (n as f32 - box_side) / 2.0;
+        let (box_pos, box_side) = logo_box(n, opts.logo_ratio);
+        let side = box_side - 2;
 
         // Round the corners through alpha so the logo is one self-contained PNG.
         let tile = prepare_tile(logo, LOGO_SVG_PX);
@@ -91,10 +90,10 @@ pub fn build_svg(data: &str, logo: Option<&DynamicImage>, opts: &Options) -> Res
 
         write!(
             svg,
-            "<rect x=\"{box_pos:.3}\" y=\"{box_pos:.3}\" width=\"{box_side:.3}\" height=\"{box_side:.3}\" fill=\"#fff\"/>\
-             <image x=\"{:.3}\" y=\"{:.3}\" width=\"{side:.3}\" height=\"{side:.3}\" href=\"data:image/png;base64,{}\"/>",
-            box_pos + pad,
-            box_pos + pad,
+            "<rect x=\"{box_pos}\" y=\"{box_pos}\" width=\"{box_side}\" height=\"{box_side}\" fill=\"#fff\"/>\
+             <image x=\"{}\" y=\"{}\" width=\"{side}\" height=\"{side}\" href=\"data:image/png;base64,{}\"/>",
+            box_pos + 1,
+            box_pos + 1,
             BASE64.encode(&png)
         )
         .unwrap();
@@ -164,7 +163,7 @@ pub fn build_qr(data: &str, logo: Option<&DynamicImage>, opts: &Options) -> Resu
     }
 
     if let Some(logo) = logo {
-        stamp_logo(&mut img, logo, opts.logo_ratio);
+        stamp_logo(&mut img, logo, opts);
     }
     Ok(img)
 }
@@ -220,10 +219,14 @@ fn encode(data: &str) -> Result<QrCode, QrError> {
     QrCode::with_error_correction_level(data.as_bytes(), EcLevel::H).map_err(|_| QrError::TooLong)
 }
 
-/// Logo side and padding for a QR of `side` (any unit), with the ratio clamped to a scannable range.
-fn logo_geometry(side: f32, ratio: f32) -> (f32, f32) {
-    let logo = side * ratio.clamp(MIN_LOGO_RATIO, MAX_LOGO_RATIO);
-    (logo, logo * 0.075)
+/// White area behind the logo, in whole modules of a QR `n` modules wide (quiet zone included):
+/// returns (first module, side). The side is the logo plus a 1-module margin each way; both are odd,
+/// and `n` always is, so the area is centred exactly and never cuts a module in half.
+fn logo_box(n: u32, ratio: f32) -> (u32, u32) {
+    let want = n as f32 * ratio.clamp(MIN_LOGO_RATIO, MAX_LOGO_RATIO);
+    let logo = ((want - 1.0) / 2.0).round() as u32 * 2 + 1;
+    let side = logo + 2;
+    ((n - side) / 2, side)
 }
 
 /// Fits `logo` into a `px`×`px` white square (aspect kept, transparency flattened onto white),
@@ -242,17 +245,16 @@ fn prepare_tile(logo: &DynamicImage, px: u32) -> RgbImage {
     tile
 }
 
-/// Draws `logo` (rounded corners, white padding box) at the centre of `img`.
-fn stamp_logo(img: &mut RgbImage, logo: &DynamicImage, ratio: f32) {
-    let side = img.width();
-    let (logo_f, pad_f) = logo_geometry(side as f32, ratio);
-    let logo_px = (logo_f as u32).max(8);
-    let pad = pad_f.round() as u32;
-    let box_px = logo_px + 2 * pad;
+/// Draws `logo` (rounded corners) at the centre of `img`, on a white box snapped to the module grid.
+fn stamp_logo(img: &mut RgbImage, logo: &DynamicImage, opts: &Options) {
+    let m = opts.module_px;
+    let (start, side) = logo_box(img.width() / m, opts.logo_ratio);
+    let (box_px, pad) = (side * m, m);
+    let logo_px = box_px - 2 * pad;
 
     let tile = prepare_tile(logo, logo_px);
     let mask = rounded_mask(logo_px, logo_px / 10);
-    let (bx, by) = ((side - box_px) / 2, (side - box_px) / 2);
+    let (bx, by) = (start * m, start * m);
     for y in 0..box_px {
         for x in 0..box_px {
             img.put_pixel(bx + x, by + y, Rgb([255, 255, 255]));
