@@ -114,6 +114,54 @@ fn logo_has_one_module_white_margin() {
     }
 }
 
+const NAVY: [u8; 3] = [30, 58, 120];
+
+fn with_bg(bg: [u8; 3]) -> Options {
+    Options { logo_bg: Some(bg), ..Options::default() }
+}
+
+/// Logo trong suốt + chọn nền màu: chỗ trống trong ô logo phải đúng màu đã chọn (không bị chỉnh tương phản).
+#[test]
+fn transparent_logo_gets_chosen_background() {
+    let logo = solid_logo([0, 0, 0, 0]);
+    let img = build_qr(URL, Some(&logo), &with_bg(NAVY)).unwrap();
+    let c = img.get_pixel(img.width() / 2, img.height() / 2).0;
+    assert_eq!(c, NAVY, "giữa ô logo phải đúng màu nền đã chọn");
+}
+
+/// Có nền màu thì logo thụt vào trong ô: sát mép ô là màu nền, giữa ô là logo.
+#[test]
+fn logo_is_inset_inside_background_tile() {
+    let logo = solid_logo([220, 20, 20, 255]);
+    let img = build_qr(URL, Some(&logo), &with_bg(NAVY)).unwrap();
+
+    // Bounding box của ô logo: mọi pixel không trắng, không đen.
+    let in_tile = |p: &image::Rgb<u8>| p.0 != [0, 0, 0] && p.0.iter().any(|&v| v < 200);
+    let (mut x0, mut y0, mut x1) = (u32::MAX, u32::MAX, 0);
+    for (x, y, p) in img.enumerate_pixels() {
+        if in_tile(p) {
+            (x0, y0, x1) = (x0.min(x), y0.min(y), x1.max(x));
+        }
+    }
+    let mid = y0 + (x1 - x0) / 2;
+    assert_eq!(img.get_pixel(x0 + 3, mid).0, NAVY, "sát mép trái ô phải là nền, không phải logo");
+    let c = img.get_pixel(img.width() / 2, img.height() / 2).0;
+    assert!(c[0] > 150 && c[2] < 100, "giữa ô phải là logo đỏ, nhận {c:?}");
+}
+
+/// SVG: PNG logo nhúng trong file cũng phải mang nền màu đã chọn.
+#[test]
+fn svg_logo_tile_uses_background_colour() {
+    use base64::Engine as _;
+    let logo = solid_logo([0, 0, 0, 0]);
+    let svg = build_svg(URL, Some(&logo), &with_bg(NAVY)).unwrap();
+    let b64 = svg.split("base64,").nth(1).unwrap().split('"').next().unwrap();
+    let png = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+    let tile = image::load_from_memory(&png).unwrap().to_rgba8();
+    let c = tile.get_pixel(tile.width() / 2, tile.height() / 2).0;
+    assert_eq!(c, [NAVY[0], NAVY[1], NAVY[2], 255]);
+}
+
 #[test]
 fn empty_input_returns_error() {
     assert!(matches!(build_qr("", None, &Options::default()), Err(QrError::Empty)));

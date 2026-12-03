@@ -30,6 +30,9 @@ struct App {
     dirty: bool,
     /// Which of PNG / JPG / SVG to write on save.
     formats: [bool; 3],
+    /// Fill the logo tile with `logo_bg` (for transparent logos) instead of white.
+    use_logo_bg: bool,
+    logo_bg: [u8; 3],
 }
 
 impl Default for App {
@@ -45,16 +48,26 @@ impl Default for App {
             status: None,
             dirty: false,
             formats: [true, false, false],
+            use_logo_bg: false,
+            logo_bg: [30, 58, 120],
         }
     }
 }
 
 impl App {
+    fn options(&self) -> Options {
+        Options {
+            logo_ratio: self.ratio,
+            logo_bg: self.use_logo_bg.then_some(self.logo_bg),
+            ..Options::default()
+        }
+    }
+
     /// Rebuilds the QR and its preview texture from the current inputs.
     fn rebuild(&mut self, ctx: &egui::Context) {
         self.dirty = false;
         self.status = None;
-        let opts = Options { logo_ratio: self.ratio, ..Options::default() };
+        let opts = self.options();
         match build_qr(&self.text, self.logo.as_ref(), &opts) {
             Ok(img) => {
                 let size = [img.width() as usize, img.height() as usize];
@@ -102,7 +115,7 @@ impl App {
             .zip(self.formats)
             .filter_map(|(f, on)| on.then_some(f))
             .collect();
-        let opts = Options { logo_ratio: self.ratio, ..Options::default() };
+        let opts = self.options();
         match export(&self.text, self.logo.as_ref(), &opts, &selected, &dir) {
             Ok(paths) => self.status = Some(format!("Đã lưu {} file vào {}", paths.len(), dir.display())),
             Err(e) => self.error = Some(e.to_string()),
@@ -151,6 +164,15 @@ impl eframe::App for App {
                 if ui.add(slider).changed() {
                     self.dirty = true;
                 }
+                ui.horizontal(|ui| {
+                    let mut changed = ui.checkbox(&mut self.use_logo_bg, "Nền màu cho logo").changed();
+                    if self.use_logo_bg {
+                        changed |= ui.color_edit_button_srgb(&mut self.logo_bg).changed();
+                    }
+                    if changed {
+                        self.dirty = true;
+                    }
+                });
             }
 
             ui.add_space(8.0);

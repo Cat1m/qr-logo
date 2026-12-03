@@ -16,20 +16,25 @@ const LOGO_SVG_PX: u32 = 400;
 /// so a larger logo risks an unreadable code.
 const MAX_LOGO_RATIO: f32 = 0.25;
 const MIN_LOGO_RATIO: f32 = 0.05;
+/// Gap between the logo and each edge of its coloured tile, as a fraction of the tile side,
+/// so the rounded corners never clip the artwork.
+const LOGO_BG_INSET: f32 = 0.12;
 /// Output sizes (px) written next to the original-size image.
 const EXPORT_SIZES: [u32; 3] = [400, 800, 1200];
 
 /// Drawing options. `logo_ratio` is logo side / QR image side.
+/// `logo_bg` fills the rounded logo tile with a colour (logo inset inside it) instead of white.
 #[derive(Debug, Clone)]
 pub struct Options {
     pub logo_ratio: f32,
     pub module_px: u32,
     pub border: u32,
+    pub logo_bg: Option<[u8; 3]>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { logo_ratio: 1.0 / 6.0, module_px: 20, border: 4 }
+        Self { logo_ratio: 1.0 / 6.0, module_px: 20, border: 4, logo_bg: None }
     }
 }
 
@@ -77,7 +82,7 @@ pub fn build_svg(data: &str, logo: Option<&DynamicImage>, opts: &Options) -> Res
         let side = box_side - 2;
 
         // Round the corners through alpha so the logo is one self-contained PNG.
-        let tile = prepare_tile(logo, LOGO_SVG_PX);
+        let tile = prepare_tile(logo, LOGO_SVG_PX, opts.logo_bg);
         let mask = rounded_mask(LOGO_SVG_PX, LOGO_SVG_PX / 10);
         let rgba = image::RgbaImage::from_fn(LOGO_SVG_PX, LOGO_SVG_PX, |x, y| {
             let p = tile.get_pixel(x, y);
@@ -229,19 +234,32 @@ fn logo_box(n: u32, ratio: f32) -> (u32, u32) {
     ((n - side) / 2, side)
 }
 
-/// Fits `logo` into a `px`×`px` white square (aspect kept, transparency flattened onto white),
-/// then sharpens and boosts contrast slightly so it stays crisp inside the QR.
-fn prepare_tile(logo: &DynamicImage, px: u32) -> RgbImage {
-    let fitted = logo.resize(px, px, FilterType::Lanczos3).to_rgba8();
-    let mut tile = RgbImage::from_pixel(px, px, Rgb([255, 255, 255]));
+/// Fits `logo` into a `px`×`px` square filled with `bg` (white if `None`; with a colour the logo is
+/// inset by `LOGO_BG_INSET`), flattening transparency onto it. The logo is sharpened and
+/// contrast-boosted to stay crisp, but fully transparent pixels are repainted so `bg` stays exact.
+fn prepare_tile(logo: &DynamicImage, px: u32, bg: Option<[u8; 3]>) -> RgbImage {
+    let fit = match bg {
+        Some(_) => ((px as f32 * (1.0 - 2.0 * LOGO_BG_INSET)).round() as u32).max(1),
+        None => px,
+    };
+    let bg = bg.unwrap_or([255, 255, 255]);
+    let fitted = logo.resize(fit, fit, FilterType::Lanczos3).to_rgba8();
+    let mut tile = RgbImage::from_pixel(px, px, Rgb(bg));
+    let mut covered = GrayImage::new(px, px);
     let (ox, oy) = ((px - fitted.width()) / 2, (px - fitted.height()) / 2);
     for (x, y, p) in fitted.enumerate_pixels() {
         let a = p[3] as f32 / 255.0;
-        let blend = |c: u8| (c as f32 * a + 255.0 * (1.0 - a)).round() as u8;
-        tile.put_pixel(ox + x, oy + y, Rgb([blend(p[0]), blend(p[1]), blend(p[2])]));
+        let blend = |c: u8, b: u8| (c as f32 * a + b as f32 * (1.0 - a)).round() as u8;
+        tile.put_pixel(ox + x, oy + y, Rgb([blend(p[0], bg[0]), blend(p[1], bg[1]), blend(p[2], bg[2])]));
+        covered.put_pixel(ox + x, oy + y, Luma([p[3]]));
     }
     let mut tile = imageops::unsharpen(&tile, 1.0, 0);
     imageops::colorops::contrast_in_place(&mut tile, 20.0);
+    for (x, y, p) in tile.enumerate_pixels_mut() {
+        if covered.get_pixel(x, y)[0] == 0 {
+            *p = Rgb(bg);
+        }
+    }
     tile
 }
 
@@ -252,7 +270,7 @@ fn stamp_logo(img: &mut RgbImage, logo: &DynamicImage, opts: &Options) {
     let (box_px, pad) = (side * m, m);
     let logo_px = box_px - 2 * pad;
 
-    let tile = prepare_tile(logo, logo_px);
+    let tile = prepare_tile(logo, logo_px, opts.logo_bg);
     let mask = rounded_mask(logo_px, logo_px / 10);
     let (bx, by) = (start * m, start * m);
     for y in 0..box_px {
