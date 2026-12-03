@@ -1,0 +1,31 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test
+        run: cargo test --locked
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package exe + checksum
+        shell: pwsh
+        run: |
+          Copy-Item target/release/qr-logo.exe qr-logo.exe
+          $hash = (Get-FileHash qr-logo.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  qr-logo.exe" | Out-File -Encoding ascii qr-logo.exe.sha256
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            qr-logo.exe
+            qr-logo.exe.sha256
+          generate_release_notes: true

@@ -1,0 +1,4 @@
+/target
+# Logo và QR thật của công ty không đưa lên repo public
+/private/
+*.rar

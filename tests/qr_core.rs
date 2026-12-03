@@ -1,0 +1,91 @@
+use image::{DynamicImage, Rgba, RgbaImage, RgbImage};
+use qr_logo::{build_qr, export_sizes, rounded_mask, Options, QrError};
+
+const URL: &str = "https://example.com/forms/d/e/abc123/viewform?usp=header";
+
+/// Decode ảnh QR bằng rqrr; panic nếu không đúng 1 QR đọc được.
+fn decode(img: &RgbImage) -> String {
+    let gray = DynamicImage::ImageRgb8(img.clone()).to_luma8();
+    let mut prepared = rqrr::PreparedImage::prepare_from_greyscale(
+        gray.width() as usize,
+        gray.height() as usize,
+        |x, y| gray.get_pixel(x as u32, y as u32).0[0],
+    );
+    let grids = prepared.detect_grids();
+    assert_eq!(grids.len(), 1, "phải tìm thấy đúng 1 QR");
+    let (_meta, content) = grids[0].decode().expect("QR phải decode được");
+    content
+}
+
+fn solid_logo(color: [u8; 4]) -> DynamicImage {
+    DynamicImage::ImageRgba8(RgbaImage::from_pixel(300, 300, Rgba(color)))
+}
+
+#[test]
+fn qr_without_logo_decodes_to_input() {
+    let img = build_qr(URL, None, &Options::default()).unwrap();
+    assert_eq!(decode(&img), URL);
+}
+
+#[test]
+fn qr_with_center_logo_still_decodes() {
+    let logo = solid_logo([0, 150, 100, 255]);
+    let img = build_qr(URL, Some(&logo), &Options::default()).unwrap();
+    assert_eq!(decode(&img), URL);
+    // Giữa ảnh phải là logo (xanh), không còn là module đen/trắng của QR.
+    let c = img.get_pixel(img.width() / 2, img.height() / 2).0;
+    assert!(c[1] > c[0] + 50, "pixel giữa phải mang màu logo, nhận {c:?}");
+}
+
+#[test]
+fn oversized_logo_ratio_is_clamped() {
+    let logo = solid_logo([200, 0, 0, 255]);
+    let opts = Options { logo_ratio: 0.9, ..Options::default() };
+    let img = build_qr(URL, Some(&logo), &opts).unwrap();
+    assert_eq!(decode(&img), URL, "ratio quá lớn phải bị kẹp để QR vẫn quét được");
+}
+
+#[test]
+fn transparent_logo_is_flattened_on_white() {
+    let logo = solid_logo([0, 0, 0, 0]);
+    let img = build_qr(URL, Some(&logo), &Options::default()).unwrap();
+    let c = img.get_pixel(img.width() / 2, img.height() / 2).0;
+    assert!(c.iter().all(|&v| v > 240), "logo trong suốt phải phủ nền trắng, nhận {c:?}");
+}
+
+#[test]
+fn rounded_mask_makes_corners_transparent() {
+    let m = rounded_mask(100, 20);
+    assert_eq!(m.get_pixel(0, 0).0[0], 0, "góc phải trong suốt");
+    assert_eq!(m.get_pixel(99, 99).0[0], 0, "góc đối diện phải trong suốt");
+    assert_eq!(m.get_pixel(50, 50).0[0], 255, "tâm phải đặc");
+    assert_eq!(m.get_pixel(50, 0).0[0], 255, "giữa cạnh trên phải đặc");
+}
+
+#[test]
+fn empty_input_returns_error() {
+    assert!(matches!(build_qr("", None, &Options::default()), Err(QrError::Empty)));
+    assert!(matches!(build_qr("   \n", None, &Options::default()), Err(QrError::Empty)));
+}
+
+#[test]
+fn too_long_input_returns_error() {
+    let long = "a".repeat(3000);
+    assert!(matches!(build_qr(&long, None, &Options::default()), Err(QrError::TooLong)));
+}
+
+#[test]
+fn export_sizes_have_exact_dimensions() {
+    let img = build_qr(URL, None, &Options::default()).unwrap();
+    let dir = std::env::temp_dir().join(format!("qr_logo_test_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let paths = export_sizes(&img, &dir).unwrap();
+    let dims: Vec<(u32, u32)> =
+        paths.iter().map(|p| image::image_dimensions(p).unwrap()).collect();
+
+    assert_eq!(dims.len(), 4);
+    assert_eq!(dims[0], (img.width(), img.height()));
+    assert_eq!(&dims[1..], &[(400, 400), (800, 800), (1200, 1200)]);
+    std::fs::remove_dir_all(&dir).ok();
+}
